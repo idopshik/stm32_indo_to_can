@@ -112,7 +112,8 @@ UART_HandleTypeDef huart1;
 FDCAN_TxHeaderTypeDef TxHeader;
 uint8_t TxData[64];  // FDCAN поддерживает до 64 байт
 
-/* USER CODE END PV */
+/* USER CODE END PV */\
+
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
@@ -125,12 +126,18 @@ static void MX_TIM4_Init(void);
 static void MX_TIM6_Init(void);
 static void MX_TIM8_Init(void);
 static void MX_USART1_UART_Init(void);
+
+
+
+
+void SendCaliperDataFDCAN(float measurement, uint8_t is_negative, const char* unit);
+
 /* USER CODE BEGIN PFP */
+
 
 
 void DecodePacket(uint32_t rawPacket);
 void PrintData(void);
-void SendCaliperDataCAN(float measurement, uint8_t is_negative, const char* unit);
 
 static void CANFD1_Set_Filtes(void);
 void my_printf(const char *fmt, ...);
@@ -372,7 +379,6 @@ printf("Waiting for caliper data...\r\n");
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
 
-    int counter = 0;
 
     printf("async debug is on");
 
