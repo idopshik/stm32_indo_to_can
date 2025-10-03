@@ -63,7 +63,6 @@ uint8_t can_active_receiving = 0;
 
 
 /* CAN_TxHeaderTypeDef TxHeader; */
-uint8_t TxData[8];
 volatile uint32_t canTxSuccess = 0;
 volatile uint32_t canTxError = 0;
 
@@ -109,6 +108,9 @@ TIM_HandleTypeDef htim8;
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
+
+FDCAN_TxHeaderTypeDef TxHeader;
+uint8_t TxData[64];  // FDCAN поддерживает до 64 байт
 
 /* USER CODE END PV */
 
@@ -342,18 +344,18 @@ int main(void)
 
 
 
-// Start CAN
-if (HAL_CAN_Start(&hcan) == HAL_OK) {
-    printf("CAN Started Successfully\r\n");
+    //Start can
+if (HAL_FDCAN_Start(&hfdcan1) == HAL_OK) {
+    printf("FDCAN Started Successfully\r\n");
 } else {
-    printf("CAN Start Failed\r\n");
+    printf("FDCAN Start Failed\r\n");
 }
 
 // Start timer
 HAL_TIM_Base_Start_IT(&htim2);
 
 printf("=== Caliper Reader G431 ===\r\n");
-printf("CAN ID: 0x100, Data: float(4B) + flags + counter\r\n");
+printf("FDCAN ID: 0x100, Data: float(4B) + flags + counter\r\n");
 printf("Waiting for caliper data...\r\n");
 
 
@@ -924,14 +926,12 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 
 
 void DecodePacket(uint32_t rawPacket) {
-    // Извлекаем данные из пакета
-    uint32_t dataValue = rawPacket & 0xFFFFF;     // Младшие 20 бит - значение
-    uint8_t metadata = (rawPacket >> 20) & 0x0F;  // Старшие 4 бита - метаданные
+    uint32_t dataValue = rawPacket & 0xFFFFF;
+    uint8_t metadata = (rawPacket >> 20) & 0x0F;
     
-    uint8_t unitBit = (metadata >> 3) & 0x01;     // Бит 23 - единицы измерения
-    uint8_t signBit = (metadata >> 1) & 0x01;     // Бит 21 - знак
+    uint8_t unitBit = (metadata >> 3) & 0x01;
+    uint8_t signBit = (metadata >> 1) & 0x01;
     
-    // Преобразуем значение
     if (!unitBit) { // мм
         measuredValue = dataValue / 200.0f;
         strcpy(unit, "mm");
@@ -940,7 +940,6 @@ void DecodePacket(uint32_t rawPacket) {
         strcpy(unit, "inch");
     }
     
-    // Применяем знак
     if (signBit) {
         measuredValue = -measuredValue;
         isNegative = 1;
@@ -948,10 +947,13 @@ void DecodePacket(uint32_t rawPacket) {
         isNegative = 0;
     }
     
+    // Вывод в UART
     printf("Raw: 0x%06lX, Value: %.2f %s\r\n", rawPacket, measuredValue, unit);
-
-    // Отправка по CAN
-    SendCaliperDataCAN(measuredValue, isNegative, unit);
+    
+    // Отправка по FDCAN
+    SendCaliperDataFDCAN(measuredValue, isNegative, unit);
+    
+    packetCount++;
 }
 
 void PrintData(void) {
@@ -984,39 +986,40 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 }
 
 
-void SendCaliperDataCAN(float measurement, uint8_t is_negative, const char* unit) {
-    uint32_t mailbox;
-    
-    // Подготовка данных для CAN
-    TxHeader1.StdId = 0x100;  // CAN ID для данных штангенциркуля
-    TxHeader1.ExtId = 0;
-    TxHeader1.RTR = CAN_RTR_DATA;
-    TxHeader1.IDE = CAN_ID_STD;
-    TxHeader1.DLC = 8;        // 8 байт данных
-    TxHeader1.TransmitGlobalTime = DISABLE;
+void SendCaliperDataFDCAN(float measurement, uint8_t is_negative, const char* unit) {
+    // Подготовка заголовка FDCAN
+    TxHeader.Identifier = 0x100;                    // CAN ID
+    TxHeader.IdType = FDCAN_EXTENDED_ID;           // Расширенный ID
+    TxHeader.TxFrameType = FDCAN_DATA_FRAME;       // Data frame
+    TxHeader.DataLength = FDCAN_DLC_BYTES_8;       // 8 байт данных
+    TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+    TxHeader.BitRateSwitch = FDCAN_BRS_OFF;        // Без переключения скорости
+    TxHeader.FDFormat = FDCAN_CLASSIC_CAN;         // Классический CAN (или FDCAN_FD_CAN для FD)
+    TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+    TxHeader.MessageMarker = 0;
     
     // Преобразуем float в 4 байта
     uint32_t measurement_raw = *(uint32_t*)&measurement;
     
-    // Формируем CAN данные:
-    TxData[0] = (measurement_raw >> 0) & 0xFF;   // Байт 0 измерения
-    TxData[1] = (measurement_raw >> 8) & 0xFF;   // Байт 1 измерения  
-    TxData[2] = (measurement_raw >> 16) & 0xFF;  // Байт 2 измерения
-    TxData[3] = (measurement_raw >> 24) & 0xFF;  // Байт 3 измерения
-    TxData[4] = is_negative ? 0x01 : 0x00;       // Флаг отрицательного значения
-    TxData[5] = (unit[0] == 'm') ? 0x00 : 0x01;  // Единицы: 0=мм, 1=дюймы
-    TxData[6] = packetCount & 0xFF;              // Младший байт счетчика пакетов
-    TxData[7] = (packetCount >> 8) & 0xFF;       // Старший байт счетчика пакетов
+    // Формируем данные (8 байт):
+    TxData[0] = (measurement_raw >> 0) & 0xFF;     // Байт 0 измерения
+    TxData[1] = (measurement_raw >> 8) & 0xFF;     // Байт 1 измерения  
+    TxData[2] = (measurement_raw >> 16) & 0xFF;    // Байт 2 измерения
+    TxData[3] = (measurement_raw >> 24) & 0xFF;    // Байт 3 измерения
+    TxData[4] = is_negative ? 0x01 : 0x00;         // Флаг отрицательного значения
+    TxData[5] = (unit[0] == 'm') ? 0x00 : 0x01;    // Единицы: 0=мм, 1=дюймы
+    TxData[6] = packetCount & 0xFF;                // Младший байт счетчика
+    TxData[7] = (packetCount >> 8) & 0xFF;         // Старший байт счетчика
     
-    // Отправка CAN сообщения
-    HAL_StatusTypeDef result = HAL_CAN_AddTxMessage(&hcan, &TxHeader, TxData, &mailbox);
+    // Отправка FDCAN сообщения
+    HAL_StatusTypeDef result = HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData);
     
     if (result == HAL_OK) {
         canTxSuccess++;
-        printf("CAN TX Success: %.2f %s (Count: %lu)\r\n", measurement, unit, canTxSuccess);
+        printf("FDCAN TX Success: %.2f %s (Count: %lu)\r\n", measurement, unit, canTxSuccess);
     } else {
         canTxError++;
-        printf("CAN TX Error: %d (Total errors: %lu)\r\n", result, canTxError);
+        printf("FDCAN TX Error: %d (Total errors: %lu)\r\n", result, canTxError);
     }
 }
 
